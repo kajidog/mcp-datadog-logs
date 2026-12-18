@@ -236,6 +236,14 @@ describe('normalizeFacet', () => {
     expect(facet).toEqual({ facet: 'host', values: [{ value: 'a', count: 50 }], otherCount: 40, missingCount: 10 })
   })
 
+  it('keeps fetched values cut by the cap in other even when they overlap the total', () => {
+    // One log carrying 16 tag values: total − kept would be negative.
+    const buckets = Array.from({ length: 16 }, (_, i) => ({ by: { tag: `t${i}` }, computes: { c0: 1 } }))
+    const facet = normalizeFacet('tag', buckets, DEFAULT_CAPS, { totalCount: 1 })
+    expect(facet.values).toHaveLength(15)
+    expect(facet.otherCount).toBe(1)
+  })
+
   it('clamps other at 0 for multi-valued facets', () => {
     const buckets = [
       { by: { tag: 'x' }, computes: { c0: 8 } },

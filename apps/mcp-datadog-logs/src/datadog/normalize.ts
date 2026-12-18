@@ -399,12 +399,13 @@ export function normalizeFacet(
   values.sort((a, b) => b.count - a.count)
   const kept = values.slice(0, caps.maxFacetValues)
   const keptSum = kept.reduce((sum, v) => sum + v.count, 0)
-  // Multi-valued facets (e.g. tags) can count one log under several values,
-  // so total − kept may go negative; clamp instead of reporting nonsense.
+  const droppedSum = values.slice(caps.maxFacetValues).reduce((sum, v) => sum + v.count, 0)
+  // total − kept − missing also covers values Datadog never returned. For
+  // multi-valued facets (e.g. tags) one log counts under several values, so
+  // that can undercount (even go negative) — never report less than the
+  // fetched values that were cut here.
   const otherCount =
-    opts.totalCount !== undefined
-      ? Math.max(0, opts.totalCount - keptSum - missingCount)
-      : values.slice(caps.maxFacetValues).reduce((sum, v) => sum + v.count, 0)
+    opts.totalCount !== undefined ? Math.max(opts.totalCount - keptSum - missingCount, droppedSum, 0) : droppedSum
   return {
     facet,
     values: kept,

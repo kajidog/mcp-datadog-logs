@@ -139,6 +139,8 @@ interface Plan {
   labels: string[]
   tz: ResolvedTimeZone
   notes: string[]
+  /** Absolute bounds sent to Datadog, resolved once so every request sees the same window */
+  window: { from: string; to: string }
 }
 
 async function runAggregation(args: AggregateArgs): Promise<CallToolResult> {
@@ -177,13 +179,17 @@ async function runAggregation(args: AggregateArgs): Promise<CallToolResult> {
   // lines stay single-valued to keep them compact.
   const computes: AggregateCompute[] =
     aggregation !== 'count' && !args.interval ? [primary, { aggregation: 'count' }] : [primary]
-  const plan: Plan = { args, facets, limit, computes, labels: computes.map(computeLabel), tz, notes }
+  // Relative times ("now-15m") would be re-evaluated by each request, so the
+  // grouped and overall requests could see different windows and their
+  // difference would show up as a fabricated "(other)"/"(no value)" row.
+  const window = { from: new Date(range.fromMs).toISOString(), to: new Date(range.toMs).toISOString() }
+  const plan: Plan = { args, facets, limit, computes, labels: computes.map(computeLabel), tz, notes, window }
 
   const client = getDatadogClient()
   const result = await client.aggregateLogs({
     query: args.query,
-    from: args.from,
-    to: args.to,
+    from: window.from,
+    to: window.to,
     computes,
     groupBy: facets.map((facet) => ({ facet, limit })),
     order: args.order ?? 'desc',
@@ -294,8 +300,8 @@ async function formatTotals(
   } else {
     const overallResult = await client.aggregateLogs({
       query: plan.args.query,
-      from: plan.args.from,
-      to: plan.args.to,
+      from: plan.window.from,
+      to: plan.window.to,
       computes: plan.computes,
     })
     const bucket = overallResult.buckets[0]

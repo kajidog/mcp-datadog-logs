@@ -57,7 +57,14 @@ export async function runInvestigation(
     facets.push(params.groupBy)
   }
 
-  const base = { query: params.query, from: params.from, to: params.to }
+  // Resolve relative times once: the facet "other" counts subtract the status
+  // total from each facet's buckets, which only holds if every aggregate
+  // request sees the same window.
+  const base = {
+    query: params.query,
+    from: new Date(resolved.fromMs).toISOString(),
+    to: new Date(resolved.toMs).toISOString(),
+  }
 
   // Keep these calls sequential. A full investigation issues several Datadog
   // API requests (up to ~10 with events and metrics enabled); firing them all

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { aggregateLogs, getLogsRetention } = vi.hoisted(() => ({
   aggregateLogs: vi.fn(),
@@ -32,6 +32,12 @@ describe('datadog_aggregate_logs', () => {
     getLogsRetention.mockReset()
     getLogsRetention.mockResolvedValue(undefined)
     vi.stubEnv('MCP_DATADOG_TIMEZONE', '')
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-07-06T12:00:00Z'))
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
   })
 
   it('applies groupBy to interval aggregations and labels the result with that facet', async () => {
@@ -41,10 +47,11 @@ describe('datadog_aggregate_logs', () => {
 
     const result = await callTool({ query: 'service:web', from: 'now-1h', to: 'now', groupBy: 'host', interval: '15m' })
 
+    // Relative times are resolved once and sent as absolute bounds.
     expect(aggregateLogs).toHaveBeenCalledWith({
       query: 'service:web',
-      from: 'now-1h',
-      to: 'now',
+      from: '2026-07-06T11:00:00.000Z',
+      to: '2026-07-06T12:00:00.000Z',
       computes: [{ aggregation: 'count' }],
       groupBy: [{ facet: 'host', limit: 50 }],
       order: 'desc',
@@ -101,11 +108,17 @@ describe('datadog_aggregate_logs', () => {
       { facet: '@usr.id', limit: 2 },
       { facet: '@evt.name', limit: 2 },
     ])
+    // The overall request must cover exactly the grouped request's window,
+    // or the subtraction would report logs that arrived in between.
     expect(aggregateLogs.mock.calls[1][0]).toEqual({
       query: '*',
-      from: 'now-15m',
-      to: 'now',
+      from: '2026-07-06T11:45:00.000Z',
+      to: '2026-07-06T12:00:00.000Z',
       computes: [{ aggregation: 'count' }],
+    })
+    expect(aggregateLogs.mock.calls[0][0]).toMatchObject({
+      from: '2026-07-06T11:45:00.000Z',
+      to: '2026-07-06T12:00:00.000Z',
     })
     expect(text).toContain('count by @usr.id × @evt.name')
     expect(text).toContain('Overall: count=15')

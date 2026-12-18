@@ -154,6 +154,21 @@ describe('runInvestigation cross-source fetches', () => {
     expect(host).toEqual({ facet: 'host', values: [{ value: 'web-1', count: 50 }], otherCount: 30, missingCount: 20 })
   })
 
+  it('sends every log request the same absolute window, even for relative ranges', async () => {
+    await runInvestigation(client as unknown as DatadogLogsClient, { query: '*', from: 'now-1h', to: 'now' })
+    const windowOf = (call: unknown[]) => {
+      const p = call[0] as { from: string; to: string }
+      return `${p.from}|${p.to}`
+    }
+    const windows = [
+      ...client.aggregateByFacet.mock.calls.map(windowOf),
+      ...client.aggregateTimeseriesByStatus.mock.calls.map(windowOf),
+      ...client.searchLogs.mock.calls.map(windowOf),
+    ]
+    expect(new Set(windows).size).toBe(1)
+    expect(windows[0]).toMatch(/^\d{4}-\d{2}-\d{2}T.*Z\|\d{4}-\d{2}-\d{2}T.*Z$/)
+  })
+
   it('adds a retention notice when the range reaches past index retention', async () => {
     client.getLogsRetention.mockResolvedValue({ minDays: 30, maxDays: 30, source: 'indexes' })
     const { result } = await run({ includeEvents: false })
