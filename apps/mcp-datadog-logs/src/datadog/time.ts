@@ -90,3 +90,90 @@ export function pickInterval(rangeMs: number): { label: string; ms: number } {
   }
   return INTERVAL_STEPS[INTERVAL_STEPS.length - 1]
 }
+
+/**
+ * A user-supplied time zone resolved for two purposes: the value sent to
+ * Datadog as `options.timezone` (so interval buckets align to local
+ * midnight/hours instead of UTC) and local formatting of bucket times.
+ */
+export interface ResolvedTimeZone {
+  /** Value for Datadog's options.timezone (GMT/UTC, "UTC+9", or a tz database name) */
+  datadog: string
+  /** Label for output headers */
+  label: string
+  /** True for UTC/GMT/+00:00 — formatting then keeps the "Z" suffix */
+  isUtc: boolean
+  /** Offset from UTC in minutes (east positive) at the given instant */
+  offsetMinutes(ms: number): number
+}
+
+const OFFSET_PATTERN = /^(?:UTC|GMT)?\s*([+-])(\d{1,2})(?::?(\d{2}))?$/i
+
+/**
+ * Accepts an IANA name ("Asia/Tokyo"), "UTC"/"GMT"/"Z", or a fixed offset
+ * ("UTC+9", "+09:00", "-0530"). Throws an actionable error otherwise.
+ */
+export function resolveTimeZone(input: string): ResolvedTimeZone {
+  const trimmed = input.trim()
+  if (/^(?:utc|gmt|z|etc\/utc)$/i.test(trimmed)) {
+    return { datadog: 'UTC', label: 'UTC', isUtc: true, offsetMinutes: () => 0 }
+  }
+  const offset = trimmed.match(OFFSET_PATTERN)
+  if (offset) {
+    const sign = offset[1] === '-' ? -1 : 1
+    const hours = Number.parseInt(offset[2], 10)
+    const minutes = offset[3] ? Number.parseInt(offset[3], 10) : 0
+    if (hours > 14 || minutes > 59) {
+      throw new Error(`Invalid UTC offset "${input}". Offsets range from UTC-12 to UTC+14.`)
+    }
+    const total = sign * (hours * 60 + minutes)
+    if (total === 0) {
+      return resolveTimeZone('UTC')
+    }
+    const label =
+      minutes === 0
+        ? `UTC${offset[1]}${hours}`
+        : `UTC${offset[1]}${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`
+    return { datadog: label, label, isUtc: false, offsetMinutes: () => total }
+  }
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: trimmed })
+  } catch {
+    throw new Error(
+      `Unknown time zone "${input}". Use an IANA name (e.g. "Asia/Tokyo"), "UTC", or an offset like "UTC+9" / "+09:00".`
+    )
+  }
+  return { datadog: trimmed, label: trimmed, isUtc: false, offsetMinutes: (ms) => ianaOffsetMinutes(trimmed, ms) }
+}
+
+function ianaOffsetMinutes(timeZone: string, ms: number): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).formatToParts(new Date(ms))
+  const get = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((p) => p.type === type)?.value ?? 0)
+  const asUtc = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second'))
+  return Math.round((asUtc - Math.floor(ms / 1000) * 1000) / 60_000)
+}
+
+/** Formats an ISO instant as local wall-clock time with an explicit offset, e.g. "2026-07-06T00:00:00+09:00". */
+export function formatInTimeZone(iso: string, tz: ResolvedTimeZone): string {
+  const ms = Date.parse(iso)
+  if (Number.isNaN(ms)) {
+    return iso
+  }
+  const offset = tz.offsetMinutes(ms)
+  const local = new Date(ms + offset * 60_000).toISOString().slice(0, 19)
+  if (offset === 0 && tz.isUtc) {
+    return `${local}Z`
+  }
+  const sign = offset < 0 ? '-' : '+'
+  const abs = Math.abs(offset)
+  return `${local}${sign}${String(Math.floor(abs / 60)).padStart(2, '0')}:${String(abs % 60).padStart(2, '0')}`
+}

@@ -2,6 +2,7 @@ import type {
   EventMarker,
   EventMarkerKind,
   FacetBreakdown,
+  FacetValueCount,
   LogRow,
   MetricPoint,
   MetricSeries,
@@ -15,6 +16,12 @@ export interface NormalizeCaps {
   maxTimelineBuckets: number
   maxFacetValues: number
 }
+
+/**
+ * Group-by placeholder Datadog assigns (via `missing`) to logs that lack the
+ * facet, so they are counted instead of silently dropped from breakdowns.
+ */
+export const MISSING_FACET_VALUE = '(no value)'
 
 export const DEFAULT_CAPS: NormalizeCaps = {
   maxRows: 200,
@@ -357,6 +364,17 @@ export function downsampleMetricPoints(points: MetricPoint[], maxPoints: number)
   return result
 }
 
+export interface NormalizeFacetOptions {
+  /**
+   * Total matching logs. When set, otherCount is total − kept − missing, so
+   * it also covers values Datadog cut at its own group-by limit (not just the
+   * fetched values beyond maxFacetValues).
+   */
+  totalCount?: number
+  /** Placeholder bucket value for logs lacking the facet; reported as missingCount */
+  missingValue?: string
+}
+
 /**
  * Converts aggregateLogs total-count buckets (grouped by one facet) into a
  * FacetBreakdown, rolling values beyond maxFacetValues into otherCount.
@@ -364,21 +382,45 @@ export function downsampleMetricPoints(points: MetricPoint[], maxPoints: number)
 export function normalizeFacet(
   facet: string,
   buckets: RawAggregateBucket[],
-  caps: NormalizeCaps = DEFAULT_CAPS
+  caps: NormalizeCaps = DEFAULT_CAPS,
+  opts: NormalizeFacetOptions = {}
 ): FacetBreakdown {
-  const values = buckets
-    .map((bucket) => {
-      const raw = bucket.by?.[facet] ?? firstStringValue(bucket.by)
-      const compute = bucket.computes?.c0
-      const count = typeof compute === 'number' ? compute : Number(compute ?? 0)
-      return { value: String(raw ?? 'N/A'), count: Number.isFinite(count) ? count : 0 }
-    })
-    .sort((a, b) => b.count - a.count)
+  let missingCount = 0
+  const values: FacetValueCount[] = []
+  for (const bucket of buckets) {
+    const raw = bucket.by?.[facet] ?? firstStringValue(bucket.by)
+    const count = bucketCount(bucket)
+    if (opts.missingValue !== undefined && raw === opts.missingValue) {
+      missingCount += count
+      continue
+    }
+    values.push({ value: String(raw ?? 'N/A'), count })
+  }
+  values.sort((a, b) => b.count - a.count)
   const kept = values.slice(0, caps.maxFacetValues)
-  const otherCount = values.slice(caps.maxFacetValues).reduce((sum, v) => sum + v.count, 0)
+  const keptSum = kept.reduce((sum, v) => sum + v.count, 0)
+  const droppedSum = values.slice(caps.maxFacetValues).reduce((sum, v) => sum + v.count, 0)
+  // total − kept − missing also covers values Datadog never returned. For
+  // multi-valued facets (e.g. tags) one log counts under several values, so
+  // that can undercount (even go negative) — never report less than the
+  // fetched values that were cut here.
+  const otherCount =
+    opts.totalCount !== undefined ? Math.max(opts.totalCount - keptSum - missingCount, droppedSum, 0) : droppedSum
   return {
     facet,
     values: kept,
     ...(otherCount > 0 ? { otherCount } : {}),
+    ...(missingCount > 0 ? { missingCount } : {}),
   }
+}
+
+/** Sum of c0 counts across total-count buckets (e.g. all status values = total matching logs). */
+export function sumBucketCounts(buckets: RawAggregateBucket[]): number {
+  return buckets.reduce((sum, bucket) => sum + bucketCount(bucket), 0)
+}
+
+function bucketCount(bucket: RawAggregateBucket): number {
+  const compute = bucket.computes?.c0
+  const count = typeof compute === 'number' ? compute : Number(compute ?? 0)
+  return Number.isFinite(count) ? count : 0
 }

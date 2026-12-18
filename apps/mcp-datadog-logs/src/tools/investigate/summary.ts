@@ -1,4 +1,5 @@
 import type { EventMarker, InvestigationResult, LogRow, TimelineBucket } from '@kajidog/investigation-shared'
+import { DEFAULT_CAPS } from '../../datadog/normalize.js'
 import { formatMetricStatsLine } from '../query-metrics.js'
 
 export interface SummaryOptions {
@@ -11,6 +12,7 @@ export interface SummaryOptions {
 }
 
 export const MAX_SAMPLE_MESSAGE_LENGTH = 200
+export const MAX_STORED_FACET_VALUES = DEFAULT_CAPS.maxFacetValues
 const MAX_PATTERN_TEMPLATE_LENGTH = 120
 
 /**
@@ -34,16 +36,33 @@ export function formatInvestigationSummary(
       (statusCounts.length > 0 ? ` — ${statusCounts.join(', ')}` : '')
   )
 
+  const truncatedFacets: string[] = []
   for (const facet of result.facets) {
-    if (facet.facet === 'status' || facet.values.length === 0) {
+    if (facet.facet === 'status' || (facet.values.length === 0 && !facet.missingCount && !facet.otherCount)) {
       continue
     }
     const shown = facet.values.slice(0, topFacetValues)
-    const top = shown.map((v) => `${v.value} (${v.count.toLocaleString('en-US')})`).join(', ')
+    const parts = shown.map((v) => `${v.value} (${v.count.toLocaleString('en-US')})`)
     const restValues = facet.values.length - shown.length
-    const more = restValues > 0 ? ` +${restValues} more` : ''
-    const other = facet.otherCount ? `, (other) ${facet.otherCount.toLocaleString('en-US')}` : ''
-    lines.push(`${facet.facet}: ${top}${more}${other}`)
+    if (restValues > 0) {
+      parts.push(`+${restValues} more stored`)
+    }
+    if (facet.otherCount) {
+      parts.push(`(other values) ${facet.otherCount.toLocaleString('en-US')}`)
+    }
+    if (facet.missingCount) {
+      parts.push(`(no value) ${facet.missingCount.toLocaleString('en-US')}`)
+    }
+    if (restValues > 0 || facet.otherCount) {
+      truncatedFacets.push(facet.facet)
+    }
+    lines.push(`${facet.facet}: ${parts.join(', ')}`)
+  }
+  if (truncatedFacets.length > 0) {
+    lines.push(
+      `More facet values: topFacetValues=N (up to ${MAX_STORED_FACET_VALUES} stored per facet), or ` +
+        `datadog_aggregate_logs groupBy="${truncatedFacets[0]}" limit=N (same query/range) for the complete list.`
+    )
   }
 
   const events = result.events ?? []

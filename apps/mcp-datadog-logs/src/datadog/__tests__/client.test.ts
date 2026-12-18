@@ -64,6 +64,138 @@ describe('DatadogLogsClient aggregation', () => {
   })
 })
 
+describe('DatadogLogsClient.aggregateLogs', () => {
+  it('builds computes, nested group-bys with a measure sort, missing and timezone', async () => {
+    const { client, aggregateLogs } = createClient()
+    aggregateLogs.mockResolvedValue({
+      data: { buckets: [{ by: { service: 'web' }, computes: { c0: 3 } }] },
+      meta: { warnings: [{ code: 'unknown_index', title: 'Unknown index', detail: 'main2' }] },
+    })
+
+    const result = await client.aggregateLogs({
+      query: '*',
+      from: 'now-1d',
+      to: 'now',
+      computes: [{ aggregation: 'cardinality', metric: '@usr.id' }],
+      interval: '1h',
+      groupBy: [
+        { facet: 'service', limit: 20 },
+        { facet: '@evt.name', limit: 5 },
+      ],
+      order: 'asc',
+      missing: '(no value)',
+      timezone: 'Asia/Tokyo',
+    })
+
+    const sort = { aggregation: 'cardinality', metric: '@usr.id', order: 'asc', type: 'measure' }
+    expect(aggregateLogs).toHaveBeenCalledWith({
+      body: {
+        compute: [{ aggregation: 'cardinality', type: 'timeseries', interval: '1h', metric: '@usr.id' }],
+        filter: { query: '*', from: 'now-1d', to: 'now' },
+        groupBy: [
+          { facet: 'service', limit: 20, sort, missing: '(no value)' },
+          { facet: '@evt.name', limit: 5, sort, missing: '(no value)' },
+        ],
+        options: { timezone: 'Asia/Tokyo' },
+      },
+    })
+    expect(result).toEqual({
+      buckets: [{ by: { service: 'web' }, computes: { c0: 3 } }],
+      warnings: ['Unknown index: main2'],
+      missingApplied: true,
+    })
+  })
+
+  it('sends an ungrouped totals request without groupBy or options', async () => {
+    const { client, aggregateLogs } = createClient()
+    await client.aggregateLogs({ query: '*', from: 'now-1h', to: 'now', computes: [{ aggregation: 'count' }] })
+    expect(aggregateLogs).toHaveBeenCalledWith({
+      body: { compute: [{ aggregation: 'count', type: 'total' }], filter: { query: '*', from: 'now-1h', to: 'now' } },
+    })
+  })
+
+  it('retries without the missing placeholder when Datadog rejects it (numeric facet)', async () => {
+    const { client, aggregateLogs } = createClient()
+    aggregateLogs.mockRejectedValueOnce({ code: 400, message: 'missing must be a number' })
+
+    const result = await client.aggregateLogs({
+      query: '*',
+      from: 'now-1h',
+      to: 'now',
+      computes: [{ aggregation: 'count' }],
+      groupBy: [{ facet: '@http.status_code', limit: 10 }],
+      missing: '(no value)',
+    })
+
+    expect(aggregateLogs).toHaveBeenCalledTimes(2)
+    expect(aggregateLogs.mock.calls[0][0].body.groupBy[0].missing).toBe('(no value)')
+    expect(aggregateLogs.mock.calls[1][0].body.groupBy[0]).not.toHaveProperty('missing')
+    expect(result.missingApplied).toBe(false)
+  })
+
+  it('does not retry other failures', async () => {
+    const { client, aggregateLogs } = createClient()
+    aggregateLogs.mockRejectedValueOnce({ code: 403, message: 'Forbidden' })
+    await expect(
+      client.aggregateLogs({
+        query: '*',
+        from: 'now-1h',
+        to: 'now',
+        computes: [{ aggregation: 'count' }],
+        groupBy: [{ facet: 'host', limit: 10 }],
+        missing: '(no value)',
+      })
+    ).rejects.toMatchObject({ code: 403 })
+    expect(aggregateLogs).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the investigation facet request shape and adds missing only when asked', async () => {
+    const { client, aggregateLogs } = createClient()
+    await client.aggregateByFacet({ query: '*', from: 'now-1h', to: 'now', facet: 'host' })
+    expect(aggregateLogs.mock.calls[0][0].body.groupBy).toEqual([
+      { facet: 'host', limit: 50, sort: { aggregation: 'count', order: 'desc', type: 'measure' } },
+    ])
+  })
+})
+
+describe('DatadogLogsClient.getLogsRetention', () => {
+  function createIndexesClient(config: { indexes?: string[]; retentionDays?: number } = {}) {
+    const listLogIndexes = vi.fn()
+    const client = new DatadogLogsClient({ apiKey: 'k', appKey: 'a', site: 'datadoghq.com', ...config })
+    ;(client as unknown as { indexesApi: { listLogIndexes: typeof listLogIndexes } }).indexesApi = { listLogIndexes }
+    return { client, listLogIndexes }
+  }
+
+  it('prefers DD_LOGS_RETENTION_DAYS without calling the API', async () => {
+    const { client, listLogIndexes } = createIndexesClient({ retentionDays: 30 })
+    await expect(client.getLogsRetention()).resolves.toEqual({ minDays: 30, maxDays: 30, source: 'config' })
+    expect(listLogIndexes).not.toHaveBeenCalled()
+  })
+
+  it('summarizes the searched indexes once and caches the result', async () => {
+    const { client, listLogIndexes } = createIndexesClient({ indexes: ['main', 'debug'] })
+    listLogIndexes.mockResolvedValue({
+      indexes: [
+        { name: 'main', numRetentionDays: 30 },
+        { name: 'debug', numRetentionDays: 3 },
+        { name: 'audit', numRetentionDays: 360 },
+      ],
+    })
+    const expected = { minDays: 3, maxDays: 30, source: 'indexes', shortestIndexes: ['debug'] }
+    await expect(client.getLogsRetention()).resolves.toEqual(expected)
+    await expect(client.getLogsRetention()).resolves.toEqual(expected)
+    expect(listLogIndexes).toHaveBeenCalledTimes(1)
+  })
+
+  it('resolves undefined without the logs_read_config scope and does not ask again', async () => {
+    const { client, listLogIndexes } = createIndexesClient()
+    listLogIndexes.mockRejectedValue({ code: 403, message: 'Forbidden' })
+    await expect(client.getLogsRetention()).resolves.toBeUndefined()
+    await expect(client.getLogsRetention()).resolves.toBeUndefined()
+    expect(listLogIndexes).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('DatadogLogsClient.listTraceSpans', () => {
   it('queries by trace_id in ascending timestamp order', async () => {
     const { client, listSpans } = createSpansClient()

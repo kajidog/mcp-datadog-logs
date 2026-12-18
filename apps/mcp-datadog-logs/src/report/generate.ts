@@ -205,10 +205,13 @@ function renderFacetsSection(facets: FacetBreakdown[]): string {
       const other = facet.otherCount
         ? `<tr><td>(other)</td><td class="num">${formatCount(facet.otherCount)}</td></tr>`
         : ''
+      const missing = facet.missingCount
+        ? `<tr><td>(no value)</td><td class="num">${formatCount(facet.missingCount)}</td></tr>`
+        : ''
       return `<div class="card">
         <h2>${escapeHtml(facet.facet)}</h2>
         <table><thead><tr><th>Value</th><th style="text-align:right">Count</th></tr></thead>
-        <tbody>${rows}${other}</tbody></table>
+        <tbody>${rows}${other}${missing}</tbody></table>
       </div>`
     })
     .join('')

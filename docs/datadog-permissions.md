@@ -34,6 +34,9 @@ trace / イベント / メトリクス系ツールも使う場合は、追加で
 | `apm_read` | APM スパンの読み取り(`datadog_get_trace`) |
 | `events_read` | イベントの読み取り(`datadog_search_events`、調査ツールのイベント重畳) |
 | `timeseries_query` | メトリクス timeseries の読み取り(`datadog_query_metrics`、調査ツールの `metricsQueries`) |
+| `logs_read_config`(任意) | ログインデックスの保存期間の取得(保存期間外の範囲を検索したときの注記。`DD_LOGS_RETENTION_DAYS` で代替可) |
+
+任意で `logs_read_config` を付けると、ログインデックスの保存期間(retention)を自動で取得します。保存期間より前の範囲を検索したときの「期限切れで 0 件」を「本当に 0 件」と区別するために使います(`datadog_search_logs` / `datadog_aggregate_logs` / 調査ツール。範囲の開始が1日以上前の場合だけ、プロセスごとに1回 `v1.LogsIndexesApi.listLogIndexes` を呼びます)。`DD_LOGS_RETENTION_DAYS` を設定した場合は呼び出しません。権限が無い場合は最初の 1 回が 403 になり、以降はそのプロセスでは呼び出しません(保存期間は「不明」として扱い、結果が 0 件のときだけ注記します)。
 
 調査ツール(`datadog_run_investigation` / `datadog_investigate_logs` / `_run_investigation`)は `events_read` / `timeseries_query` が無くても失敗しません。該当データの取得だけをスキップし、結果の `notices` にその旨を記録します(graceful degradation)。
 
@@ -51,12 +54,12 @@ trace / イベント / メトリクス系ツールも使う場合は、追加で
 
 | MCP tool | Datadog API | 操作 | 必要権限 | 備考 |
 |---|---|---|---|---|
-| `datadog_search_logs` | `v2.LogsApi.listLogs` | ログ検索 | `logs_read_data`, `logs_read_index_data` | model-facing tool |
-| `datadog_aggregate_logs` | `v2.LogsApi.aggregateLogs` | ログ集計 | `logs_read_data`, `logs_read_index_data` | facet 集計と timeseries 集計 |
+| `datadog_search_logs` | `v2.LogsApi.listLogs` (+ `v1.LogsIndexesApi.listLogIndexes`) | ログ検索 | `logs_read_data`, `logs_read_index_data`(任意: `logs_read_config`) | model-facing tool |
+| `datadog_aggregate_logs` | `v2.LogsApi.aggregateLogs` (+ `v1.LogsIndexesApi.listLogIndexes`) | ログ集計 | `logs_read_data`, `logs_read_index_data`(任意: `logs_read_config`) | facet 集計(最大4段のネスト、count 以外の集計も可)と timeseries 集計。範囲全体の値を出すため、追加でグループ化なしの集計を1回呼ぶことがある |
 | `datadog_get_trace` | `v2.SpansApi.listSpans` | trace_id からスパン検索 | `apm_read` | model-facing tool。403 時は `apm_read` を案内 |
 | `datadog_search_events` | `v2.EventsApi.searchEvents` | イベント検索(deployment/monitor 等) | `events_read` | model-facing tool。403 時は `events_read` を案内 |
 | `datadog_query_metrics` | `v1.MetricsApi.queryMetrics` | メトリクス timeseries クエリ | `timeseries_query` | model-facing tool。403 時は `timeseries_query` を案内 |
-| `datadog_run_investigation` | `v2.LogsApi.listLogs`, `v2.LogsApi.aggregateLogs` (+ `v2.EventsApi.searchEvents`, `v1.MetricsApi.queryMetrics`) | UI を開かない調査(結果はサーバー側セッションに保存) | `logs_read_data`, `logs_read_index_data`(任意: `events_read`, `timeseries_query`) | model-facing tool。モデルには要約のみ返す。イベント/メトリクスは権限が無ければスキップして `notices` に記録 |
+| `datadog_run_investigation` | `v2.LogsApi.listLogs`, `v2.LogsApi.aggregateLogs` (+ `v2.EventsApi.searchEvents`, `v1.MetricsApi.queryMetrics`, `v1.LogsIndexesApi.listLogIndexes`) | UI を開かない調査(結果はサーバー側セッションに保存) | `logs_read_data`, `logs_read_index_data`(任意: `events_read`, `timeseries_query`, `logs_read_config`) | model-facing tool。モデルには要約のみ返す。イベント/メトリクスは権限が無ければスキップして `notices` に記録 |
 | `datadog_investigate_logs` | `v2.LogsApi.listLogs`, `v2.LogsApi.aggregateLogs` (+ `v2.EventsApi.searchEvents`, `v1.MetricsApi.queryMetrics`) | 調査 UI 用の初回検索/集計 | `logs_read_data`, `logs_read_index_data`(任意: `events_read`, `timeseries_query`) | model-facing tool。UI を開く。`viewUUID` 指定時は API 呼び出しなしで保存済みセッションを表示 |
 | `_get_view_state` | なし | 保存済み view state の取得 | なし | app-only tool。Datadog へ再問い合わせしない |
 | `_run_investigation` | `v2.LogsApi.listLogs`, `v2.LogsApi.aggregateLogs` (+ `v2.EventsApi.searchEvents`, `v1.MetricsApi.queryMetrics`) | UI からの再検索/集計 | `logs_read_data`, `logs_read_index_data`(任意: `events_read`, `timeseries_query`) | app-only tool |

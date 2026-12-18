@@ -216,6 +216,47 @@ describe('normalizeFacet', () => {
     const facet = normalizeFacet('service', [])
     expect(facet).toEqual({ facet: 'service', values: [] })
   })
+
+  it('splits out the missing placeholder and derives other from the total', () => {
+    const buckets = [
+      { by: { host: 'a' }, computes: { c0: 50 } },
+      { by: { host: '(no value)' }, computes: { c0: 10 } },
+      { by: { host: 'b' }, computes: { c0: 20 } },
+    ]
+    const facet = normalizeFacet(
+      'host',
+      buckets,
+      { ...DEFAULT_CAPS, maxFacetValues: 1 },
+      {
+        totalCount: 100,
+        missingValue: '(no value)',
+      }
+    )
+    // 100 − 50 kept − 10 missing = 40 (the 20 fetched beyond the cap + 20 Datadog never returned).
+    expect(facet).toEqual({ facet: 'host', values: [{ value: 'a', count: 50 }], otherCount: 40, missingCount: 10 })
+  })
+
+  it('keeps fetched values cut by the cap in other even when they overlap the total', () => {
+    // One log carrying 16 tag values: total − kept would be negative.
+    const buckets = Array.from({ length: 16 }, (_, i) => ({ by: { tag: `t${i}` }, computes: { c0: 1 } }))
+    const facet = normalizeFacet('tag', buckets, DEFAULT_CAPS, { totalCount: 1 })
+    expect(facet.values).toHaveLength(15)
+    expect(facet.otherCount).toBe(1)
+  })
+
+  it('clamps other at 0 for multi-valued facets', () => {
+    const buckets = [
+      { by: { tag: 'x' }, computes: { c0: 8 } },
+      { by: { tag: 'y' }, computes: { c0: 7 } },
+    ]
+    expect(normalizeFacet('tag', buckets, DEFAULT_CAPS, { totalCount: 10 })).toEqual({
+      facet: 'tag',
+      values: [
+        { value: 'x', count: 8 },
+        { value: 'y', count: 7 },
+      ],
+    })
+  })
 })
 
 describe('classifyEventKind / normalizeEventMarker', () => {

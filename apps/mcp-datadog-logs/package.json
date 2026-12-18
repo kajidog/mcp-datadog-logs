@@ -40,24 +40,24 @@
     "lint": "biome check ."
   },
   "dependencies": {
-    "@datadog/datadog-api-client": "^1.60.0",
-    "@modelcontextprotocol/ext-apps": "^1.7.4",
-    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@datadog/datadog-api-client": "^1.66.0",
+    "@modelcontextprotocol/ext-apps": "^1.7.5",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "rehype-stringify": "^10.0.1",
     "remark-breaks": "^4.0.0",
     "remark-gfm": "^4.0.1",
     "remark-parse": "^11.0.0",
     "remark-rehype": "^11.1.2",
     "unified": "^11.0.5",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@kajidog/investigation-shared": "workspace:*",
     "@kajidog/investigator-ui": "workspace:*",
-    "@types/node": "^24.10.1",
+    "@types/node": "^24.19.5",
     "tsup": "^8.5.1",
-    "tsx": "^4.20.6",
-    "typescript": "^7.0.2",
-    "vitest": "^3.2.4"
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   }
 }

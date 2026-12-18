@@ -4,6 +4,7 @@ import * as z from 'zod'
 import { extractLogPatterns } from '../analysis/patterns.js'
 import { getDatadogClient } from '../datadog/client.js'
 import { extractTraceId, formatAttributeValue, lookupAttribute, normalizeLogRow } from '../datadog/normalize.js'
+import { checkRetention } from '../datadog/retention.js'
 import { resolveRange } from '../datadog/time.js'
 import { registerPrefixedTool } from './registration.js'
 import { createErrorResponse, stringListParam, textResult, toStringList } from './utils.js'
@@ -83,11 +84,16 @@ export function registerSearchLogsTool(server: McpServer): void {
     }): Promise<CallToolResult> => {
       try {
         const attributeKeys = toStringList(attributes, 10)
-        resolveRange(from, to)
+        const range = resolveRange(from, to)
         const client = getDatadogClient()
-        const { logs, nextCursor } = await client.searchLogs({ query, from, to, limit, sort, cursor })
+        const { logs, nextCursor, warnings } = await client.searchLogs({ query, from, to, limit, sort, cursor })
+        const retention = await checkRetention(client, { ...range, empty: logs.length === 0 })
+        const notes = [retention, ...(warnings ?? []).map((w) => `Datadog warning: ${w}`)]
+          .filter((note): note is string => Boolean(note))
+          .map((note) => `\nNote: ${note}`)
+          .join('')
         if (logs.length === 0) {
-          return textResult(`No logs matched query "${query}" between ${from} and ${to}.`)
+          return textResult(`No logs matched query "${query}" between ${from} and ${to}.${notes}`)
         }
         const rows = logs.map((log) =>
           normalizeLogRow(log, {
@@ -104,7 +110,7 @@ export function registerSearchLogsTool(server: McpServer): void {
           // the rarest templates and make the header underreport the total.
           // Each pattern needs at least one row, so the page size bounds this.
           const patterns = extractLogPatterns(rows, { maxPatterns: rows.length })
-          const header = `${logs.length} logs in ${patterns.length} patterns (query: ${query}, range: ${from} → ${to})`
+          const header = `${logs.length} logs in ${patterns.length} patterns (query: ${query}, range: ${from} → ${to})${notes}`
           const lines = patterns.map((pattern) => {
             const rowIndex = rows.findIndex((row) => row.id === pattern.rowIds[0])
             const example = rows[rowIndex]
@@ -137,7 +143,7 @@ export function registerSearchLogsTool(server: McpServer): void {
           ]
           return parts.filter(Boolean).join(' ')
         })
-        const header = `${logs.length} logs (query: ${query}, range: ${from} → ${to})`
+        const header = `${logs.length} logs (query: ${query}, range: ${from} → ${to})${notes}`
         return textResult(`${header}\n${lines.join('\n')}${footer}`)
       } catch (error) {
         return createErrorResponse(error)

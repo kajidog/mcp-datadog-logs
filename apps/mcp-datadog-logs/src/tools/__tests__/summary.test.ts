@@ -17,8 +17,33 @@ describe('formatInvestigationSummary', () => {
     const summary = formatInvestigationSummary(fixtureResult(), VIEW_UUID)
     expect(summary).toContain('Query: service:payments status:error | Range: now-1h → now')
     expect(summary).toContain('Total: ~1,234 logs — error: 120, warn: 90, info: 980')
-    expect(summary).toContain('service: payments (400), checkout (330), auth (260) +1 more, (other) 42')
+    expect(summary).toContain('service: payments (400), checkout (330), auth (260), +1 more stored, (other values) 42')
     expect(summary).toContain('host: i-0a1b2c (500)')
+  })
+
+  it('reports logs without a facet value and points to the full distribution', () => {
+    const result = fixtureResult({
+      facets: [
+        { facet: 'status', values: [{ value: 'error', count: 100 }] },
+        { facet: 'host', values: [{ value: 'web-1', count: 60 }], missingCount: 40 },
+        { facet: 'service', values: [], missingCount: 100 },
+      ],
+    })
+    const summary = formatInvestigationSummary(result, VIEW_UUID)
+    expect(summary).toContain('host: web-1 (60), (no value) 40')
+    expect(summary).toContain('service: (no value) 100')
+    // Nothing truncated → no "more values" hint.
+    expect(summary).not.toContain('More facet values')
+
+    const truncated = formatInvestigationSummary(fixtureResult(), VIEW_UUID)
+    expect(truncated).toContain('More facet values: topFacetValues=N (up to 15 stored per facet)')
+    expect(truncated).toContain('datadog_aggregate_logs groupBy="service" limit=N')
+  })
+
+  it('lists more facet values with topFacetValues', () => {
+    const summary = formatInvestigationSummary(fixtureResult(), VIEW_UUID, { topFacetValues: 10 })
+    expect(summary).toContain('service: payments (400), checkout (330), auth (260), search (110), (other values) 42')
+    expect(summary).not.toContain('more stored')
   })
 
   it('inlines sample rows with collapsed whitespace and honors sampleRows: 0', () => {

@@ -7,6 +7,8 @@ export interface DatadogConfig {
   appKey: string
   site: string
   indexes?: string[]
+  /** Log index retention in days (DD_LOGS_RETENTION_DAYS); looked up via the API when unset */
+  retentionDays?: number
 }
 
 export interface ServerConfig {
@@ -39,11 +41,13 @@ export function getDatadogConfig(env: NodeJS.ProcessEnv = process.env): DatadogC
   const indexes = env.DD_LOGS_INDEXES?.split(',')
     .map((s) => s.trim())
     .filter(Boolean)
+  const retentionDays = Number.parseInt(env.DD_LOGS_RETENTION_DAYS?.trim() ?? '', 10)
   return {
     apiKey,
     appKey,
     site: env.DD_SITE?.trim() || 'datadoghq.com',
     indexes: indexes && indexes.length > 0 ? indexes : undefined,
+    ...(Number.isFinite(retentionDays) && retentionDays > 0 ? { retentionDays } : {}),
   }
 }
 
