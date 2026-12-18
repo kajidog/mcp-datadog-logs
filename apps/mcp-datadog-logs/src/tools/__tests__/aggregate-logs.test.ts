@@ -175,6 +175,41 @@ describe('datadog_aggregate_logs', () => {
     expect(text).toMatch(/\n500\s+8\n\(no value\)\s+2$/)
   })
 
+  it('shows the remainder when every log lacks a facet Datadog would not placeholder', async () => {
+    aggregateLogs
+      .mockResolvedValueOnce(response([], { missingApplied: false }))
+      .mockResolvedValueOnce(response([{ by: {}, computes: { c0: 10 } }]))
+
+    const result = await callTool({ groupBy: '@http.status_code' })
+    const text: string = result.content[0].text
+
+    expect(text).toContain('Overall: count=10')
+    expect(text).not.toContain('No logs matched')
+    expect(text).toMatch(/\n\(no value\)\s+10$/)
+  })
+
+  it('keeps multi-facet series apart when values contain "|"', async () => {
+    const point = (value: number) => ({ c0: [{ time: '2026-07-06T10:00:00Z', value }] })
+    aggregateLogs.mockResolvedValue(
+      response([
+        { by: { a: 'x|y', b: 'z' }, computes: point(1) },
+        { by: { a: 'x', b: 'y|z' }, computes: point(2) },
+      ])
+    )
+
+    const result = await callTool({ groupBy: ['a', 'b'], interval: '1h' })
+
+    expect(result.content[0].text.split('\n').at(-1)).toBe('2026-07-06T10:00:00Z  x|y|z=1 x|y|z=2')
+  })
+
+  it('keeps small non-integer values instead of rounding them to 0', async () => {
+    aggregateLogs.mockResolvedValue(response([{ by: {}, computes: { c0: 0.00004, c1: 100 } }]))
+
+    const result = await callTool({ groupBy: 'none', aggregation: 'avg', metric: '@duration' })
+
+    expect(result.content[0].text).toContain('Overall: avg(@duration)=0.00004, count=100')
+  })
+
   it('aligns interval buckets to the requested time zone', async () => {
     aggregateLogs.mockResolvedValue(
       response([

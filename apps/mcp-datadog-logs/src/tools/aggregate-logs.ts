@@ -303,7 +303,9 @@ async function formatTotals(
   }
   const overallCount = overall[countIndex] ?? 0
   const header = [describeScope(plan), `Overall: ${formatOverall(plan.labels, overall)}`]
-  if (rows.length === 0 || overallCount === 0) {
+  // Rows can be empty while logs matched: e.g. every log lacks a numeric
+  // facet whose placeholder Datadog rejected. The remainder row covers them.
+  if (overallCount === 0) {
     return {
       header,
       body: [`No logs matched query "${plan.args.query}" between ${plan.args.from} and ${plan.args.to}.`],
@@ -335,12 +337,14 @@ async function formatTotals(
 
 function formatTimeseries(plan: Plan, buckets: RawAggregateBucket[]): FormattedOutput {
   const isCount = plan.computes[0].aggregation === 'count'
+  // Map keys are JSON tuples so values containing "|" can't collide; the
+  // "|"-joined form is only the display label.
   const seriesKeys: string[] = []
   const seriesParts: string[][] = []
   const byTime = new Map<string, Map<string, number>>()
   for (const bucket of buckets) {
     const parts = plan.facets.map((facet) => facetValue(bucket, facet))
-    const key = parts.length > 0 ? parts.join('|') : plan.labels[0]
+    const key = JSON.stringify(parts)
     if (!seriesKeys.includes(key)) {
       seriesKeys.push(key)
       seriesParts.push(parts)
@@ -384,9 +388,10 @@ function formatTimeseries(plan: Plan, buckets: RawAggregateBucket[]): FormattedO
   }
   for (const time of shown) {
     const values = byTime.get(time) ?? new Map<string, number>()
-    const cells = seriesKeys.map((key) => {
+    const cells = seriesKeys.map((key, i) => {
+      const label = plan.facets.length > 0 ? seriesParts[i].join('|') : plan.labels[0]
       const value = values.get(key)
-      return `${key}=${value === undefined ? (isCount ? '0' : '-') : formatNumber(value)}`
+      return `${label}=${value === undefined ? (isCount ? '0' : '-') : formatNumber(value)}`
     })
     body.push(`${formatInTimeZone(time, plan.tz)}  ${cells.join(' ')}`)
   }
@@ -434,8 +439,9 @@ function formatOverall(labels: string[], values: Array<number | undefined>): str
   return labels.map((label, i) => `${label}=${values[i] === undefined ? '-' : formatNumber(values[i])}`).join(', ')
 }
 
+/** Integers verbatim; other values to 6 significant digits so small measures (e.g. 0.00004 s) stay nonzero. */
 function formatNumber(value: number): string {
-  return Number.isInteger(value) ? String(value) : String(Number(value.toFixed(3)))
+  return Number.isInteger(value) ? String(value) : String(Number(value.toPrecision(6)))
 }
 
 function formatTable(columns: string[], rows: TotalsRow[], keyCount: number): string[] {
