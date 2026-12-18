@@ -133,6 +133,26 @@ describe('datadog_aggregate_logs', () => {
     ])
   })
 
+  it("reports warnings from the overall request once, next to the grouped request's", async () => {
+    aggregateLogs
+      .mockResolvedValueOnce(
+        response([{ by: { service: 'web' }, computes: { c0: 3, c1: 9 } }], { warnings: ['Partial results: timeout'] })
+      )
+      .mockResolvedValueOnce(
+        response([{ by: {}, computes: { c0: 3, c1: 10 } }], {
+          warnings: ['Partial results: timeout', 'Unknown index: main2'],
+        })
+      )
+
+    const result = await callTool({ groupBy: 'service', aggregation: 'cardinality', metric: '@usr.id' })
+    const notes = result.content[0].text.split('\n').filter((line: string) => line.startsWith('Note:'))
+
+    expect(notes).toEqual([
+      'Note: Datadog warning: Partial results: timeout',
+      'Note: Datadog warning: Unknown index: main2',
+    ])
+  })
+
   it('computes distinct counts overall with groupBy "none"', async () => {
     aggregateLogs.mockResolvedValue(response([{ by: {}, computes: { c0: 42, c1: 1000 } }]))
 

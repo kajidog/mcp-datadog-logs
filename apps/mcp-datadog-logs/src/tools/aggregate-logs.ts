@@ -205,9 +205,7 @@ async function runAggregation(args: AggregateArgs): Promise<CallToolResult> {
           : '; they are in the remainder row derived from the overall count.')
     )
   }
-  for (const warning of result.warnings) {
-    notes.push(`Datadog warning: ${warning}`)
-  }
+  addWarnings(notes, result.warnings)
 
   const output = args.interval
     ? formatTimeseries(plan, result.buckets)
@@ -219,6 +217,16 @@ async function runAggregation(args: AggregateArgs): Promise<CallToolResult> {
   }
   const noteLines = notes.map((note) => `Note: ${note}`)
   return textResult([...output.header, ...noteLines, ...output.body].join('\n'))
+}
+
+/** Adds Datadog warnings as notes, skipping ones already reported by an earlier request. */
+function addWarnings(notes: string[], warnings: string[]): void {
+  for (const warning of warnings) {
+    const note = `Datadog warning: ${warning}`
+    if (!notes.includes(note)) {
+      notes.push(note)
+    }
+  }
 }
 
 function resolveFacets(groupBy: string[] | string | undefined): string[] {
@@ -304,6 +312,8 @@ async function formatTotals(
       to: plan.window.to,
       computes: plan.computes,
     })
+    // The overall line and the remainder row depend on this request too.
+    addWarnings(plan.notes, overallResult.warnings)
     const bucket = overallResult.buckets[0]
     overall = plan.computes.map((_, i) => (bucket ? totalValue(bucket, i) : undefined))
   }
