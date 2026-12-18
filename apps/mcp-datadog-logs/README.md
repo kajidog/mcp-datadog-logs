@@ -9,7 +9,9 @@ needed).
 ## Features
 
 - 🔎 `datadog_search_logs` — quick log search for the model (compact text output)
-- 📊 `datadog_aggregate_logs` — counts by facet or timeseries for the model
+- 📊 `datadog_aggregate_logs` — server-side aggregation for the model: counts, distinct counts
+  (`cardinality`), sum/avg/percentiles, grouped by up to 4 nested facets or as a
+  time-zone-aware timeseries, with overall / `(other)` / `(no value)` rows
 - 📈 `datadog_query_metrics` — metric timeseries for the model (classic query
   syntax, per-series stats + downsampled values as compact text)
 - 🕵️ `datadog_run_investigation` — headless investigation for the model:
@@ -101,9 +103,10 @@ were created. Japan is `ap1.datadoghq.com`; US1 is `datadoghq.com`.
 | `DD_APP_KEY` | ✅ | — | Datadog application key from the same org/site as `DD_API_KEY` (`logs_read_data` scope; `apm_read` / `events_read` for the trace and events tools) |
 | `DD_SITE` | | `datadoghq.com` | Datadog site, e.g. `ap1.datadoghq.com`, `datadoghq.eu`, `us5.datadoghq.com` |
 | `DD_LOGS_INDEXES` | | all | Comma-separated log indexes to search |
+| `DD_LOGS_RETENTION_DAYS` | | looked up | Log index retention in days. Used to flag time ranges that reach past retention, so an empty result from expired data isn't mistaken for "no logs". When unset, it is read once from the index settings (needs `logs_read_config`). If that fails, an empty result for a range older than a day carries a hint instead |
 | `MCP_DATADOG_EXPORT_DIR` | | `~/Downloads` (or cwd) | Where exported reports / data files are written |
 | `MCP_DATADOG_MAX_ROWS` | | `200` | Max log rows per investigation (hard cap 500) |
-| `MCP_DATADOG_TIMEZONE` | | `UTC` | IANA time zone (e.g. `Asia/Tokyo`) for timestamps in exported HTML reports; invalid values fall back to UTC |
+| `MCP_DATADOG_TIMEZONE` | | `UTC` | IANA time zone (e.g. `Asia/Tokyo`) for timestamps in exported HTML reports and the default `timezone` of `datadog_aggregate_logs` interval buckets; invalid values fall back to UTC |
 | `MCP_DATADOG_SESSION_DIR` | | `~/.cache/mcp-datadog-logs/sessions` | Where investigation sessions are persisted across restarts (pruned beyond 50 files / 7 days) |
 | `MCP_DATADOG_PERSIST_SESSIONS` | | `true` | Set `false` to keep sessions in memory only |
 
@@ -115,11 +118,11 @@ Required Datadog permissions are documented in
 | Tool | Audience | Description |
 |---|---|---|
 | `datadog_search_logs` | model | Search logs, compact text lines + pagination cursor. `dedupe: true` clusters the fetched page into message patterns (one line per pattern) |
-| `datadog_aggregate_logs` | model | Count by facet (`groupBy`), or as a timeseries when `interval` is set (per-facet counts per bucket) |
+| `datadog_aggregate_logs` | model | Server-side aggregation as a text table. `aggregation`: `count` (default), `cardinality` (distinct values of `metric`, e.g. how many users logged), `sum`/`avg`/`min`/`max`/`median`/`pc75`…`pc99`. `groupBy` takes up to 4 nested facets (e.g. `["@usr.id", "@evt.name"]`), or `"none"` for one overall value. `limit` (default 50, max 1000) and `order` control top/bottom N. Every result has an `Overall` line (fetched separately whenever the groups can't add up to it). Values beyond the limit go into `(other)`, and logs without the facet show as `(no value)` instead of being dropped. With `interval`, it returns a timeseries with buckets aligned to `timezone` (e.g. `Asia/Tokyo`, so `1d` starts at local midnight) |
 | `datadog_get_trace` | model | Render one APM trace as a parent/child span tree. Runs of identical leaf siblings collapse into one `xN` line (`collapse: false` to disable); `errors_only` renders just error spans + their ancestors; `max_spans` caps the output |
 | `datadog_search_events` | model | Search Datadog events (deployments, monitor alerts, config changes) as a compact timeline; `max_tags: 0` hides tags |
 | `datadog_query_metrics` | model | Query metric timeseries with the classic syntax (`avg:system.cpu.user{service:web} by {host}`); per-series stats + downsampled values, `max_series` caps group-by fan-out |
-| `datadog_run_investigation` | model | Headless investigation stored in a server-side session; returns a compact summary + `viewUUID`. Iterate on the same `viewUUID`, load more rows with `cursor`, attach `findings`. Also fetches events in the window (`includeEvents` / `eventsQuery`) and metrics (`metricsQueries`), and lists trace candidates extracted from the fetched rows |
+| `datadog_run_investigation` | model | Headless investigation stored in a server-side session; returns a compact summary + `viewUUID`. Iterate on the same `viewUUID`, load more rows with `cursor`, attach `findings`. Also fetches events in the window (`includeEvents` / `eventsQuery`) and metrics (`metricsQueries`), and lists trace candidates extracted from the fetched rows. Facet breakdowns report `(other values)` and `(no value)` counts. `topFacetValues` (up to 15) lists more values per facet, and `datadog_aggregate_logs` gives the complete distribution |
 | `datadog_get_session_logs` | model | Read rows already stored under a `viewUUID` — no Datadog API call. List mode filters by `status` / `service` / `pattern` (the summary's `#N`) / `contains` with `offset`/`limit`; detail mode (`row` or `logId`) returns one full raw log, with `fields` to select attribute paths |
 | `datadog_export_report` | model | Write a `viewUUID` session to `MCP_DATADOG_EXPORT_DIR` as a self-contained HTML report, or as CSV/JSON of the fetched rows (`format`) — no UI needed |
 | `datadog_investigate_logs` | model → UI | Run a full investigation and open the interactive UI. Pass a `viewUUID` from `datadog_run_investigation` to display that session without re-fetching |
@@ -128,6 +131,12 @@ Required Datadog permissions are documented in
 `from`/`to` accept Datadog time math (`now-4h`, `now`) or ISO 8601. Absolute
 timestamps must include an explicit time zone (`Z` or an offset like `+09:00`);
 values without one (e.g. `2026-07-12T10:00:00`) are rejected as ambiguous.
+
+When a range reaches past log index retention (see `DD_LOGS_RETENTION_DAYS`),
+`datadog_search_logs`, `datadog_aggregate_logs` and `datadog_run_investigation`
+add a `Retention:` note saying which part of the range has expired. A `0` then
+reads as "data expired" rather than "nothing happened". Non-fatal Datadog
+warnings (e.g. an unknown index in `DD_LOGS_INDEXES`) are passed through as notes.
 
 `datadog_run_investigation` summaries number message patterns (`#1`…) and
 prefix sample rows with their stored index (`[N]`); both are stable handles for

@@ -12,13 +12,16 @@ import { describeDatadogError } from './client.js'
 import type { RawAggregateBucket, RawLog } from './normalize.js'
 import {
   DEFAULT_CAPS,
+  MISSING_FACET_VALUE,
   type NormalizeCaps,
   normalizeEventMarker,
   normalizeFacet,
   normalizeLogRow,
   normalizeMetricSeries,
   normalizeTimeline,
+  sumBucketCounts,
 } from './normalize.js'
+import { checkRetention } from './retention.js'
 import { pickInterval, resolveRange } from './time.js'
 
 export interface InvestigationOutput {
@@ -63,7 +66,7 @@ export async function runInvestigation(
   const timeseriesBuckets = await client.aggregateTimeseriesByStatus({ ...base, interval: interval.label })
   const facetBuckets: RawAggregateBucket[][] = []
   for (const facet of facets) {
-    facetBuckets.push(await client.aggregateByFacet({ ...base, facet }))
+    facetBuckets.push(await client.aggregateByFacet({ ...base, facet, missing: MISSING_FACET_VALUE }))
   }
 
   // Cross-source fetches degrade per-source: a missing scope (events_read,
@@ -114,11 +117,25 @@ export async function runInvestigation(
     }
   }
 
-  const facetBreakdowns = facets.map((facet, i) => normalizeFacet(facet, facetBuckets[i], caps))
-  const statusFacet = facetBreakdowns.find((f) => f.facet === 'status')
-  const totalCount = statusFacet
-    ? statusFacet.values.reduce((sum, v) => sum + v.count, 0) + (statusFacet.otherCount ?? 0)
-    : search.logs.length
+  // Every log has exactly one status, so the status buckets add up to the
+  // total; the other facets' "other" counts are derived from it so they also
+  // cover values beyond Datadog's group-by limit.
+  const totalCount = sumBucketCounts(facetBuckets[facets.indexOf('status')] ?? [])
+  const facetBreakdowns = facets.map((facet, i) =>
+    normalizeFacet(facet, facetBuckets[i], caps, { totalCount, missingValue: MISSING_FACET_VALUE })
+  )
+
+  // Same frozen window on load-more: session-ops carries the first page's notices forward.
+  if (!params.cursor) {
+    const retentionNotice = await checkRetention(client, {
+      fromMs: resolved.fromMs,
+      toMs: resolved.toMs,
+      empty: totalCount === 0,
+    })
+    if (retentionNotice) {
+      notices.unshift(retentionNotice)
+    }
+  }
 
   const rows = search.logs.map((log) => normalizeLogRow(log, caps))
   const traceCandidates = extractTraceCandidates(rows)

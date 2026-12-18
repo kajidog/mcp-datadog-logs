@@ -5,7 +5,7 @@ import { HARD_MAX_ROWS } from '../../config.js'
 import { registerPrefixedTool } from '../registration.js'
 import { createErrorResponse, textResult } from '../utils.js'
 import { runAndStoreInvestigation, sessionResult } from './session-ops.js'
-import { formatInvestigationSummary } from './summary.js'
+import { formatInvestigationSummary, MAX_STORED_FACET_VALUES } from './summary.js'
 
 export function registerRunInvestigationTool(server: McpServer): void {
   registerPrefixedTool(
@@ -52,6 +52,16 @@ export function registerRunInvestigationTool(server: McpServer): void {
           .max(20)
           .default(3)
           .describe('How many sample log lines to include in the summary'),
+        topFacetValues: z
+          .number()
+          .int()
+          .min(1)
+          .max(MAX_STORED_FACET_VALUES)
+          .default(3)
+          .describe(
+            `Values listed per facet breakdown in the summary (default 3, up to the ${MAX_STORED_FACET_VALUES} ` +
+              'stored). For a complete distribution use datadog_aggregate_logs with groupBy and limit.'
+          ),
         findings: z
           .string()
           .max(20_000)
@@ -93,6 +103,7 @@ export function registerRunInvestigationTool(server: McpServer): void {
       viewUUID,
       cursor,
       sampleRows,
+      topFacetValues,
       findings,
       title,
       includeEvents,
@@ -107,6 +118,7 @@ export function registerRunInvestigationTool(server: McpServer): void {
       viewUUID?: string
       cursor?: string
       sampleRows: number
+      topFacetValues?: number
       findings?: string
       title?: string
       includeEvents?: boolean
@@ -122,7 +134,10 @@ export function registerRunInvestigationTool(server: McpServer): void {
           params: { query, from, to, groupBy, limit, cursor, title, includeEvents, eventsQuery, metricsQueries },
           findings,
         })
-        const summary = formatInvestigationSummary(sessionResult(stored.session), stored.viewUUID, { sampleRows })
+        const summary = formatInvestigationSummary(sessionResult(stored.session), stored.viewUUID, {
+          sampleRows,
+          topFacetValues,
+        })
         return textResult(
           `${summary}\n` +
             'Drill down without new Datadog calls: datadog_get_session_logs with this viewUUID ' +

@@ -39,6 +39,8 @@ function fakeClient() {
         pointlist: [[Date.parse(FROM), 10]],
       },
     ]),
+    // Long enough that the fixed test window never falls out of retention.
+    getLogsRetention: vi.fn().mockResolvedValue({ minDays: 36_500, maxDays: 36_500, source: 'config' }),
   }
 }
 
@@ -124,6 +126,43 @@ describe('runInvestigation cross-source fetches', () => {
     const { result } = await run()
     expect(result.traceCandidates?.map((c) => c.traceId)).toEqual(['trace-a', 'trace-b'])
     expect(result.traceCandidates?.[0]).toMatchObject({ count: 2, errorCount: 2, services: ['payments'] })
+  })
+
+  it('counts logs without a facet as missing and derives "other" from the status total', async () => {
+    client.aggregateByFacet.mockImplementation(async ({ facet }: { facet: string }) => {
+      if (facet === 'status') {
+        return [
+          { by: { status: 'error' }, computes: { c0: 70 } },
+          { by: { status: 'info' }, computes: { c0: 30 } },
+        ]
+      }
+      if (facet === 'host') {
+        return [
+          { by: { host: 'web-1' }, computes: { c0: 50 } },
+          { by: { host: '(no value)' }, computes: { c0: 20 } },
+        ]
+      }
+      return []
+    })
+    const { result } = await run()
+    expect(client.aggregateByFacet).toHaveBeenCalledWith(
+      expect.objectContaining({ facet: 'host', missing: '(no value)' })
+    )
+    expect(result.totalCount).toBe(100)
+    const host = result.facets.find((f) => f.facet === 'host')
+    // 100 total − 50 shown − 20 without a host = 30 beyond Datadog's group-by limit.
+    expect(host).toEqual({ facet: 'host', values: [{ value: 'web-1', count: 50 }], otherCount: 30, missingCount: 20 })
+  })
+
+  it('adds a retention notice when the range reaches past index retention', async () => {
+    client.getLogsRetention.mockResolvedValue({ minDays: 30, maxDays: 30, source: 'indexes' })
+    const { result } = await run({ includeEvents: false })
+    expect(result.notices?.[0]).toContain('whole range is older than the log retention (30 days')
+  })
+
+  it('skips the retention lookup on load-more pages', async () => {
+    await run({ cursor: 'page-2' })
+    expect(client.getLogsRetention).not.toHaveBeenCalled()
   })
 
   it('produces the legacy result shape when cross-source data is absent', async () => {

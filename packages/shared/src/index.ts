@@ -59,8 +59,10 @@ export interface FacetBreakdown {
   /** Facet name, e.g. "service", "status", "host", or custom groupBy */
   facet: string
   values: FacetValueCount[]
-  /** Count rolled into "other" beyond the returned values */
+  /** Logs whose value is not among `values` (values beyond the cap), excluding missingCount */
   otherCount?: number
+  /** Logs that have no value for this facet at all */
+  missingCount?: number
 }
 
 export type EventMarkerKind = 'deploy' | 'alert' | 'other'
